@@ -23,7 +23,9 @@ commando.close()
 ```
 
 `CommandoClient` runs one read loop that owns the socket and matches replies to
-calls by request id, so you can have many calls in flight at once. If the
+calls by commando request id, so many calls can share one connection at
+once, and replies that come back out of order or in chunks still reach the
+right call. If the
 connection drops it reconnects with exponential backoff and resends the calls
 that were in flight.
 
@@ -103,8 +105,10 @@ ln.destroy()
 
 The same goes for `<script src="dist/js/lnsocket.js">` and `lnsocket_init()`,
 along with the byte-level methods (`write`, `read`, `recv`, `make_commando_msg`,
-`encrypt`, ...). The old `rpc()` keeps its old meaning: one call at a time,
-never resent. In CommonJS the new API hangs off the same export
+`encrypt`, ...). `rpc()` now multiplexes like `CommandoClient`: each call
+gets its own commando request id, so many can be in flight on one
+connection, and each reply reaches its own call. It still returns the raw
+`{ result }` or `{ error }` JSON and never resends. In CommonJS the new API hangs off the same export
 (`require('lnsocket').CommandoClient`).
 
 ## Development

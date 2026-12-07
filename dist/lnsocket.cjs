@@ -4994,9 +4994,9 @@ var init_legacy = __esm({
       this.write(this.make_ping_msg());
       return await this.read();
     };
-    LNSocket2.prototype.make_commando_msg = function(opts) {
-      const json = '{"method":' + JSON.stringify(opts.method) + ',"params":' + JSON.stringify(opts.params || {}) + ',"rune":' + JSON.stringify(opts.rune) + ',"id":"d0","jsonrpc":"2.0"}';
-      return new Writer().u16(COMMANDO_COMMAND).u64(0).bytes(utf8Encode(json)).finish();
+    LNSocket2.prototype.make_commando_msg = function(opts, req_id = 0) {
+      const json = '{"method":' + JSON.stringify(opts.method) + ',"params":' + JSON.stringify(opts.params || {}) + ',"rune":' + JSON.stringify(opts.rune) + ',"id":' + JSON.stringify("d" + req_id) + ',"jsonrpc":"2.0"}';
+      return new Writer().u16(COMMANDO_COMMAND).u64(req_id).bytes(utf8Encode(json)).finish();
     };
     LNSocket2.prototype.read_all_rpc = async function() {
       const chunks = [];
@@ -5017,9 +5017,46 @@ var init_legacy = __esm({
         }
       }
     };
-    LNSocket2.prototype.rpc = async function(opts) {
-      this.write(this.make_commando_msg(opts));
-      return JSON.parse(await this.read_all_rpc());
+    LNSocket2.prototype.rpc = function(opts) {
+      if (!this._rpc) this._rpc = { next_id: 0, waiting: /* @__PURE__ */ new Map(), pumping: false };
+      const req_id = this._rpc.next_id++;
+      const reply = new Promise((resolve, reject) => {
+        this._rpc.waiting.set(req_id, { chunks: [], resolve, reject });
+      });
+      this.write(this.make_commando_msg(opts, req_id));
+      this._rpc_pump();
+      return reply.then((text) => JSON.parse(text));
+    };
+    LNSocket2.prototype._rpc_pump = async function() {
+      const rpc = this._rpc;
+      if (rpc.pumping) return;
+      rpc.pumping = true;
+      try {
+        while (rpc.waiting.size > 0) {
+          const [typ, msg] = await this.recv();
+          if (typ === COMMANDO_REPLY_CONT || typ === COMMANDO_REPLY_TERM) {
+            const id = Number(new DataView(msg.buffer, msg.byteOffset, 8).getBigUint64(0));
+            const w = rpc.waiting.get(id);
+            if (!w) continue;
+            w.chunks.push(msg.subarray(8));
+            if (typ === COMMANDO_REPLY_TERM) {
+              rpc.waiting.delete(id);
+              try {
+                w.resolve(utf8Decode(concatBytes(...w.chunks)));
+              } catch (e) {
+                w.reject(e);
+              }
+            }
+          } else if (typ === Ping.TYPE) {
+            this.write(encodeMessage(new Pong({ byteslen: msg[0] << 8 | msg[1] })));
+          }
+        }
+      } catch (e) {
+        for (const w of rpc.waiting.values()) w.reject(e);
+        rpc.waiting.clear();
+      } finally {
+        rpc.pumping = false;
+      }
     };
     LNSocket2.prototype.disconnect = function() {
       if (this.connected === true && this.transport) {

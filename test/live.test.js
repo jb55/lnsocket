@@ -33,6 +33,22 @@ test('commando: filter and rune errors', { skip, timeout: 20000 }, async () => {
 	commando.close()
 })
 
+test('commando: 50 concurrent calls on one connection', { skip, timeout: 30000 }, async () => {
+	const sock = await LNSocket.connectAndInit(generateSecretKey(), NODE_ID, ADDR, { timeout: 15000 })
+	const commando = CommandoClient.spawn(sock, RUNE)
+	const calls = Array.from({ length: 50 }, (_, i) =>
+		i % 5 === 4
+			? commando.call('invoice', {}).then(() => 'unexpected', (e) => e.code)
+			: commando.call('getinfo', {}, { filter: i % 2 ? { id: true } : { id: true, alias: true } }))
+	const res = await Promise.all(calls)
+	res.forEach((r, i) => {
+		if (i % 5 === 4) return assert.equal(r, 19537)
+		assert.equal(r.id, NODE_ID)
+		assert.equal('alias' in r, i % 2 === 0, `call ${i} got another call's filter`)
+	})
+	commando.close()
+})
+
 test('legacy API: connect_and_init + rpc', { skip, timeout: 20000 }, async () => {
 	const LegacyLNSocket = createRequire(import.meta.url)('../dist/lnsocket.cjs')
 	const ln = await LegacyLNSocket()
@@ -40,5 +56,12 @@ test('legacy API: connect_and_init + rpc', { skip, timeout: 20000 }, async () =>
 	await ln.connect_and_init(NODE_ID, ADDR)
 	const res = await ln.rpc({ method: 'getinfo', rune: RUNE })
 	assert.equal(res.result.id, NODE_ID)
+	// many at once on the one connection, mixed with a rejected one
+	const many = await Promise.all([
+		...Array.from({ length: 20 }, () => ln.rpc({ method: 'getinfo', rune: RUNE })),
+		ln.rpc({ method: 'invoice', rune: RUNE, params: { msatoshi: 'any' } }),
+	])
+	for (const r of many.slice(0, 20)) assert.equal(r.result.id, NODE_ID)
+	assert.equal(many[20].error.code, 19537)
 	ln.destroy()
 })

@@ -167,16 +167,20 @@ LNSocket.prototype.ping_pong = async function () {
 	return await this.read()
 }
 
-// Same bytes as the C commando_make_rpc_msg: request id 0 and
+// Same bytes as the C commando_make_rpc_msg(..., req_id, ...): with the
+// default req_id 0 that's request id 0 and
 // {"method","params","rune","id":"d0","jsonrpc":"2.0"}.
-LNSocket.prototype.make_commando_msg = function (opts) {
+LNSocket.prototype.make_commando_msg = function (opts, req_id = 0) {
 	const json = '{"method":' + JSON.stringify(opts.method) +
 		',"params":' + JSON.stringify(opts.params || {}) +
 		',"rune":' + JSON.stringify(opts.rune) +
-		',"id":"d0","jsonrpc":"2.0"}'
-	return new Writer().u16(COMMANDO_COMMAND).u64(0).bytes(utf8Encode(json)).finish()
+		',"id":' + JSON.stringify('d' + req_id) + ',"jsonrpc":"2.0"}'
+	return new Writer().u16(COMMANDO_COMMAND).u64(req_id).bytes(utf8Encode(json)).finish()
 }
 
+// Read one reply off the wire with no demuxing: whatever chunks arrive until
+// the first terminal one. Kept for callers that used it directly; rpc() no
+// longer does.
 LNSocket.prototype.read_all_rpc = async function () {
 	const chunks = []
 	while (true) {
@@ -198,9 +202,55 @@ LNSocket.prototype.read_all_rpc = async function () {
 	}
 }
 
-LNSocket.prototype.rpc = async function (opts) {
-	this.write(this.make_commando_msg(opts))
-	return JSON.parse(await this.read_all_rpc())
+// rpc() multiplexes: each call gets its own commando request id, and replies
+// are matched back to their call by that id, as lnsocket-rs's CommandoClient
+// does. So many rpc() calls can be in flight on one connection at once. The
+// result is still the raw { result } / { error } JSON, and nothing is resent.
+LNSocket.prototype.rpc = function (opts) {
+	if (!this._rpc) this._rpc = { next_id: 0, waiting: new Map(), pumping: false }
+	const req_id = this._rpc.next_id++
+	const reply = new Promise((resolve, reject) => {
+		this._rpc.waiting.set(req_id, { chunks: [], resolve, reject })
+	})
+	this.write(this.make_commando_msg(opts, req_id))
+	this._rpc_pump()
+	return reply.then((text) => JSON.parse(text))
+}
+
+// One reader for every outstanding rpc(). It runs only while some rpc() is
+// waiting, so plain read()/recv() calls see the connection again once the
+// replies are in.
+LNSocket.prototype._rpc_pump = async function () {
+	const rpc = this._rpc
+	if (rpc.pumping) return
+	rpc.pumping = true
+	try {
+		while (rpc.waiting.size > 0) {
+			const [typ, msg] = await this.recv()
+			if (typ === COMMANDO_REPLY_CONT || typ === COMMANDO_REPLY_TERM) {
+				const id = Number(new DataView(msg.buffer, msg.byteOffset, 8).getBigUint64(0))
+				const w = rpc.waiting.get(id)
+				if (!w) continue
+				w.chunks.push(msg.subarray(8))
+				if (typ === COMMANDO_REPLY_TERM) {
+					rpc.waiting.delete(id)
+					try {
+						w.resolve(utf8Decode(concatBytes(...w.chunks)))
+					} catch (e) {
+						w.reject(e)
+					}
+				}
+			} else if (typ === Ping.TYPE) {
+				// answer pings so a slow reply doesn't get us disconnected
+				this.write(encodeMessage(new Pong({ byteslen: (msg[0] << 8) | msg[1] })))
+			}
+		}
+	} catch (e) {
+		for (const w of rpc.waiting.values()) w.reject(e)
+		rpc.waiting.clear()
+	} finally {
+		rpc.pumping = false
+	}
 }
 
 LNSocket.prototype.disconnect = function () {

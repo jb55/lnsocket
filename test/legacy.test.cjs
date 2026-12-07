@@ -85,3 +85,43 @@ test('the browser build defines lnsocket_init', async () => {
 	assert.equal(typeof ln.connect_and_init, 'function')
 	assert.equal(typeof ctx.lnsocket.CommandoClient, 'function')
 })
+
+test('rpc() multiplexes: concurrent calls, replies out of order and chunked', async () => {
+	const node = await startFakeNode(async (req) => {
+		// later requests answer first
+		await new Promise((r) => setTimeout(r, 100 - req.params.n * 10))
+		return { jsonrpc: '2.0', id: req.id, result: { n: req.params.n, pad: 'x'.repeat(req.params.n * 500) } }
+	}, { chunkSize: 64 })
+	const ln = await LNSocket()
+	ln.genkey()
+	await ln.connect_and_init(node.nodeId, node.addr)
+
+	const ns = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+	const results = await Promise.all(ns.map((n) => ln.rpc({ method: 'echo', rune: 'r', params: { n } })))
+	assert.deepEqual(results.map((r) => r.result.n), ns)
+	assert.deepEqual(results.map((r) => r.result.pad.length), ns.map((n) => n * 500))
+	// each call went out with its own request id
+	assert.deepEqual(node.requests.map((r) => r.reqId).sort((a, b) => a - b), ns)
+
+	// after the replies are in, plain recv() owns the connection again
+	ln.write(ln.make_ping_msg(2, 0))
+	const [typ] = await ln.recv()
+	assert.equal(typ, 19)
+
+	ln.destroy()
+	await node.close()
+})
+
+test('rpc() calls in flight fail when the connection drops', async () => {
+	const node = await startFakeNode((req, conn) => {
+		if (req.params.drop) conn.drop()
+	})
+	const ln = await LNSocket()
+	ln.genkey()
+	await ln.connect_and_init(node.nodeId, node.addr)
+	const a = ln.rpc({ method: 'hang', rune: 'r', params: {} })
+	const b = ln.rpc({ method: 'drop', rune: 'r', params: { drop: true } })
+	await assert.rejects(a)
+	await assert.rejects(b)
+	await node.close()
+})
