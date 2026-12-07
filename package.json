@@ -1,15 +1,49 @@
 {
   "name": "lnsocket",
-  "description": "Connect to the lightning network",
-  "version": "0.3.2",
+  "version": "0.4.0",
+  "description": "Connect to the lightning network: BOLT 8 sockets and Core Lightning commando RPC in pure JS",
+  "type": "module",
+  "main": "./dist/lnsocket.cjs",
+  "module": "./src/index.js",
+  "exports": {
+    ".": {
+      "import": "./src/index.js",
+      "require": "./dist/lnsocket.cjs"
+    },
+    "./dist/js/lnsocket.js": "./dist/js/lnsocket.js"
+  },
+  "files": [
+    "src",
+    "dist"
+  ],
+  "scripts": {
+    "build": "node build/build.mjs",
+    "test": "npm run build && node --test test/*.test.js test/*.test.cjs",
+    "test:live": "npm run build && LNSOCKET_LIVE=1 node --test test/live.test.js",
+    "prepublishOnly": "npm test"
+  },
   "repository": {
     "url": "https://github.com/jb55/lnsocket"
   },
-  "main": "index.js",
-  "scripts": {
-    "test": "tap test/*.js"
+  "keywords": [
+    "lightning",
+    "bolt8",
+    "noise",
+    "lnsocket",
+    "bitcoin",
+    "commando",
+    "core-lightning"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.0.0",
+    "@noble/curves": "^2.0.0",
+    "@noble/hashes": "^2.0.0"
   },
   "devDependencies": {
-    "tap": "^0.2.6"
+    "esbuild": "^0.25.12"
   }
 }

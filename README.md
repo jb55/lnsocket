@@ -1,115 +1,124 @@
-
 # lnsocket
 
-A simple C, JS and Go library for sending messages over the lightning network.
+Talk to Lightning Network nodes from JavaScript: the BOLT 8 Noise handshake,
+encrypted BOLT 1 messages, and Core Lightning [commando][commando] RPC.
 
-Thanks to Rusty and the clightning project for much of this code, I have
-adapted it to be more library friendly.
+Pure JS, in Node and the browser. There is no wasm or native code, and the
+crypto comes from the audited [`@noble`][noble] libraries. The design follows
+[lnsocket-rs][rs].
 
+    $ npm install lnsocket
 
-## Motivation
+## Commando RPC
 
-I wanted a way to send custom messages to my lightning node, such as RPC.
-Building this as a simple C library will allow you to speak the lightning
-network in native applications, like on mobile.
+```js
+import { LNSocket, CommandoClient, generateSecretKey } from 'lnsocket'
 
+const sock = await LNSocket.connectAndInit(generateSecretKey(), nodeId, 'ln.example.com:9735')
+const commando = CommandoClient.spawn(sock, rune)
 
-## Dependencies
+const info = await commando.call('getinfo')
+const funds = await commando.call('listfunds', {}, { timeout: 5000 })
+commando.close()
+```
 
-You'll need `libtool`, `autoconf`, and `automake` for the `libsodium` &
-`secp256k1` submodules, but otherwise there are no dependencies.
+`CommandoClient` runs one read loop that owns the socket and matches replies to
+calls by request id, so you can have many calls in flight at once. If the
+connection drops it reconnects with exponential backoff and resends the calls
+that were in flight.
 
-You'll need `emscripten` for the `wasm` build.
+Client defaults, all overridable in `spawn(sock, rune, config)`:
 
-## Building
+| option      | default                                                     |
+| ----------- | ----------------------------------------------------------- |
+| `timeout`   | `30000` ms per call (`null` for none)                       |
+| `reconnect` | `{ maxAttempts: 10, baseBackoff: 200, maxBackoff: 5000 }`, or `false` |
+| `retries`   | `3` resends of a call after its connection drops            |
 
-    $ make
+Per call, `call(method, params, opts)` takes `timeout`, `retries`, `rune` and
+`filter`.
 
-### iOS
+A resend can run a call twice on the node. Pass `{ retries: 0 }` for anything
+that isn't safe to repeat, like `pay`; such a call fails with a `BrokenPipe`
+error saying it may or may not have run.
 
-    $ make ios
+## Lightning socket
 
-This will build `lnsocket.a`, `libsodium.a` and `libsecp256k1.a` under
-`target/ios` for `arm64` and `ios-sim-x86`.
+```js
+import { LNSocket, Ping, Pong } from 'lnsocket'
 
+const sock = await LNSocket.connectAndInit(ourKey, nodeId, 'node.example.com:9735')
+await sock.write(new Ping({ ponglen: 4, byteslen: 8 }))
+const msg = await sock.read() // a Pong, Init, ErrorMessage, ..., or UnknownMessage
+sock.close()
+```
 
-### WASM/JS/Web
+`LNSocket.connect` does only the handshake, and `connectAndInit` also does the
+`init` exchange. `readCustom(handler)` decodes your own message types, and
+`writeRaw`/`readRaw` work with serialized bytes. Keys can be `Uint8Array`s or
+hex strings. `LNSocket` itself never retries or sends keepalives; reconnecting
+is `CommandoClient`'s job.
 
-Building manually:
+## Addresses
 
-    $ make js
+| address                          | transport                                   |
+| -------------------------------- | ------------------------------------------- |
+| `host[:port]`, `[::1]:port`      | TCP (Node)                                  |
+| `<v3>.onion[:port]`              | TCP through Tor's SOCKS5 proxy (Node)       |
+| `ws://host:port`, `wss://...`    | WebSocket to a ws→tcp proxy (browsers, Node 22+) |
 
-This will build `lnsocket.js` and `lnsocket.wasm` in `target/js` so that you
-can connect to the lightning network from your browser via websockets. 
+The port defaults to 9735. Tor uses `127.0.0.1:9050` unless you pass
+`{ tor: { host, port } }`. Browsers can't open TCP sockets, so a web page needs
+a WebSocket proxy in front of the node.
 
-There are packaged versions of the js build under [dist/js](dist/js)
+## Errors
 
-If you are in a web environment that supports npm modules, you can import
-lnsocket using npm:
+Every error is an `LNSocketError`. Branch on `err.kind` rather than the
+message text:
+
+- `Io`, with `err.io` set to `'TimedOut'`, `'BrokenPipe'` or `'ConnectionRefused'`
+- `Rpc`, an `RpcError` carrying `code` and `rpcMessage`
+- `Dns`
+- `Json`
+- `Decode`
+- `Lightning` (handshake or MAC failures)
+- `FirstMessageNotInit`
+- `AddrParse`
+- `ProxyConnection`
+- `NotConnected`
+
+## The 0.3 API still works
+
+Code written against the old emscripten build keeps working without changes:
 
 ```js
 const LNSocket = require('lnsocket')
 
-async function makeRequest(method, params, rune) {
-  const ln = await LNSocket()
-  ln.genkey()
-  await ln.connect_and_init(node_id, host)
-  // ... etc
-}
-```
-
-The plain js file under [dist/js](dist/js) declares an `lnsocket_init()`
-function like so:
-
-```js
-const LNSocket = await lnsocket_init()
-const ln = LNSocket()
-
+const ln = await LNSocket()
 ln.genkey()
+await ln.connect_and_init(nodeId, 'ws://proxy:8324') // or host[:port] in Node
+const res = await ln.rpc({ method: 'getinfo', rune }) // { result } or { error }
+ln.destroy()
 ```
 
-See [examples/websockets.js](examples/websockets.js) for a demo.
+The same goes for `<script src="dist/js/lnsocket.js">` and `lnsocket_init()`,
+along with the byte-level methods (`write`, `read`, `recv`, `make_commando_msg`,
+`encrypt`, ...). The old `rpc()` keeps its old meaning: one call at a time,
+never resent. In CommonJS the new API hangs off the same export
+(`require('lnsocket').CommandoClient`).
 
-### NodeJS
+## Development
 
-    $ npm install --save lnsocket
+    $ npm test          # BOLT 8 vectors, a fake CLN node, the old API, both builds
+    $ npm run test:live # against ln.damus.io
 
-See [examples/node.js](examples/node.js)
+`npm run build` regenerates `dist/` (the CommonJS build and the browser
+`<script>` build) with esbuild.
 
-### Go
+## License
 
-There is a Go version of lnsocket written using lnd's brontide[^3].
+MIT
 
-You can import it via:
-
-    import "github.com/jb55/lnsocket/go"
-
-It is currently used in fiatjaf's makeinvoice go library[^4] if you want an
-example of its usage.
-
-### Rust
-
-There are some initial rust bindings which you can build via: `make rust`
-
-## C Examples
-
-* See [test.c](test.c) for a ping/pong example
-
-* See [lnrpc.c](lnrpc.c) for an RPC example
-
-## Contributing
-
-Send patches to `jb55@jb55.com`
-
-    $ git config format.subjectPrefix 'PATCH lnsocket'
-    $ git config sendemail.to 'William Casarin <jb55@jb55.com>'
-    $ git send-email --annotate HEAD^
-
-See git-send-email.io[^1] for configuring your mailer
-
-You can open a PR on github[^2] as well
-
-[^1]: https://git-send-email.io/
-[^2]: https://github.com/jb55/lnsocket
-[^3]: https://github.com/lightningnetwork/lnd/tree/master/brontide
-[^4]: https://github.com/fiatjaf/makeinvoice/blob/d523b35084af04883f94323dc11a50c2a99d253d/makeinvoice.go#L366
+[commando]: https://docs.corelightning.org/reference/commando
+[noble]: https://paulmillr.com/noble/
+[rs]: https://github.com/jb55/lnsocket-rs

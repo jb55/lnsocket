@@ -1,3 +1,21 @@
+## [0.4.0] - unreleased
+
+### Changed
+
+     - Rewrote lnsocket in pure JS, following the lnsocket-rs design. No wasm or
+       C, and crypto comes from @noble. The 0.3 JS API (require('lnsocket'),
+       lnsocket_init, connect_and_init, rpc, ...) works unchanged.
+
+### Added
+
+     - LNSocket: typed BOLT 1 messages, Tor (.onion over SOCKS5), connect timeouts
+     - CommandoClient: concurrent calls, per-call timeouts, auto-reconnect and retries
+
+### Removed
+
+     - The C library, Go and Rust bindings, and the emscripten build. lnsocket-rs
+       replaces the C and Rust ones.
+
 
 ## [0.3.2] - 2022-07-15
 
