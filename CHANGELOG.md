@@ -1,4 +1,4 @@
-## [0.4.0] - unreleased
+## [0.4.0] - 2026-12-07
 
 ### Changed
 
@@ -10,6 +10,11 @@
 
      - LNSocket: typed BOLT 1 messages, Tor (.onion over SOCKS5), connect timeouts
      - CommandoClient: concurrent calls, per-call timeouts, auto-reconnect and retries
+
+### Fixed
+
+     - Concurrent rpc() calls on one connection no longer mix up or lose replies:
+       each call gets its own commando request id and replies are matched by it
 
 ### Removed
 
